@@ -4,13 +4,15 @@
 
 > *English:* Uzak İzle shows all your Chrome Remote Desktop machines live in one window (Windows, .NET 8 + Edge WebView2).
 > Click a tile to control that PC, click its title to fill the window (resized to fit without reconnecting). On first run it
-> finds your online machines from your Remote Desktop list. Nothing is installed on the remote PCs.
+> finds your online machines from your Remote Desktop list; add more with "+ PC ekle", drag a title onto another tile to
+> swap them, right-click a title to rename. Nothing is installed on the remote PCs.
 
 ## Özellikler
 - **Tek pencere, hepsi canlı.** Bilgisayar sayısına göre ızgara kendiliğinden dizilir (6 → 3x2, 9 → 3x3 …).
 - **Hangi kutuya tıklarsan fare ve klavye o bilgisayara gider.** O kutunun başlık şeridi renklenir.
 - **Başlığa tıkla → o bilgisayar pencereyi kaplar**, yeniden bağlanmadan pencereye sığdırılır (~1 sn). Tekrar tıkla → ızgaraya dön.
 - **İlk açılışta bilgisayarların kendiliğinden bulunur** (Uzak Masaüstü listendeki çevrimiçi bilgisayarlar).
+- **Uygulamanın içinden düzenle:** üstteki **+ PC ekle** ile listenden yeni bilgisayar ekle, başlığı sürükleyip başka kutunun üstüne bırakarak yer değiştir, başlığa sağ tıklayıp yeniden adlandır. Hepsi kendiliğinden kaydedilir, bağlantılar kopmaz.
 - **Sırayla bağlanma.** Bilgisayarlar 2,5 sn arayla bağlanır. Google kısa sürede çok bağlanma görünce geçici sınır (HTTP 429) koyuyor; uygulama bunu görünce bekler, başlıkta geri sayım gösterir.
 - **Başka yerden bağlanılırsa** kutu bunu yazar ve "Yeniden bağlan" düğmesi gösterir; iki yer birbirini düşürüp durmaz.
 - Ses kapalı, pano izni kendiliğinden verilir, tek kopya çalışır.
@@ -29,13 +31,16 @@ Uzak bilgisayarlarda [Chrome Uzaktan Masaüstü](https://remotedesktop.google.co
 |---|---|
 | Bir bilgisayarı kullan | Kutusuna tıkla (fare ve klavye ona gider) |
 | Büyüt / geri | Kutunun başlık şeridine tıkla |
+| Bilgisayar ekle | Üstteki **+ PC ekle** → listede açık bir bilgisayara tıkla (soluk olanlar zaten ekli) |
+| Yer değiştir | Başlığı basılı tut, başka kutunun üstüne sürükleyip bırak |
+| Yeniden adlandır | Başlığa sağ tıkla → **Yeniden adlandır** → yaz, Enter (yalnız uygulamadaki ad değişir) |
 | Bağlantı koptuysa | Kutudaki "Yeniden bağlan" / "Şimdi dene" |
 | Büyütünce çözünürlük değişmesin | `hosts.json`'da o bilgisayara `"sigdir": false` |
 
 Büyütünce uzak bilgisayar pencereye göre yeniden boyutlanır. Kendi çözünürlüğü bu boyutla aynıysa (ör. 1600x900) ekran hiç kararmaz.
 
 ## Dosyalar
-- `%LOCALAPPDATA%\UzakIzle\hosts.json`: bilgisayar listesi (`ad`, `url`, isteğe bağlı `sigdir`). Silersen bir sonraki açılışta yeniden bulunur. Sıra = ızgara sırası.
+- `%LOCALAPPDATA%\UzakIzle\hosts.json`: bilgisayar listesi (`ad`, `url`, isteğe bağlı `sigdir`). Ekleme, sıra ve ad değişiklikleri buraya kendiliğinden yazılır. Silersen bir sonraki açılışta yeniden bulunur. Sıra = ızgara sırası.
 - `%LOCALAPPDATA%\UzakIzle\wv2`: gömülü tarayıcının profili (Google girişin, PIN kaydı). **Kimseyle paylaşma.**
 
 Komut satırı:
@@ -61,8 +66,8 @@ Yeni sürüm yayınlandığında `UzakIzle.exe` GitHub Actions ile derlenip sür
 
 ## Katkı
 Hata bildirimi ve çekme isteği (pull request) açıktır.
-- `Program.cs`: pencere, kutular, bağlanma sırası, keşif
-- `Betik.cs`: Uzak Masaüstü sayfasına giden küçük betikler (menü gizleme, sığdırma, durum okuma, keşif)
+- `Program.cs`: pencere, kutular, bağlanma sırası, keşif, ekleme / sürükleme / yeniden adlandırma
+- `Betik.cs`: Uzak Masaüstü sayfasına giden küçük betikler (menü gizleme, sığdırma, durum okuma, keşif, ekleme listesi)
 
 ## Lisans
 MIT. Bu proje Google ile resmî bir bağı olmayan bağımsız bir araçtır; "Chrome Uzaktan Masaüstü" Google'ın ürünüdür.

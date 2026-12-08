@@ -1,6 +1,8 @@
 // UZAK İZLE: Chrome Uzaktan Masaüstü bağlantılarının hepsi TEK pencerede, canlı.
 // Tarayıcı açmaya gerek yok: her bağlantı bu pencerenin içinde gömülü bir Edge WebView2 (Windows'ta hazır).
-// Uzak PC'lere bir şey kurulmaz. Kutuya tıkla = fare/klavye o bilgisayara; başlığa tıkla = tüm pencere / geri.
+// Uzak PC'lere bir şey kurulmaz. Kutuya tıkla = fare/klavye o bilgisayara; başlığa tıkla = tüm pencere / geri;
+// başlığı sürükle = iki kutu yer değiştirir; başlığa sağ tık = yeniden adlandır; üstteki "+ PC ekle" = listeden ekle.
+// Sıra, adlar ve eklenenler bağlantı listesine (hosts.json) kendiliğinden kaydedilir.
 //   UzakIzle.exe                  normal (ilk açılışta bilgisayarlar Uzak Masaüstü listesinden bulunur)
 //   UzakIzle.exe --liste x.json   başka bağlantı listesi (yoksa keşifle oluşturulur)
 //   UzakIzle.exe --veri <klasör>  gömülü tarayıcının profili (varsayılan %LOCALAPPDATA%\UzakIzle\wv2)
@@ -10,6 +12,7 @@ using System.Text.Encodings.Web;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -43,11 +46,15 @@ static class Program
 
 sealed class Baglanti
 {
-    public string url { get; set; } = "";
     public string ad { get; set; } = "";
+    public string url { get; set; } = "";
     /// <summary>false: büyütünce de "Sığacak şekilde yeniden boyutlandır" açılmaz, bilgisayar kendi çözünürlüğünde
-    /// kalır (çözünürlük değişiminin kısa siyah ekranı olmaz). hosts.json'da yazılmazsa true.</summary>
-    public bool sigdir { get; set; } = true;
+    /// kalır (çözünürlük değişiminin kısa siyah ekranı olmaz). hosts.json'da yazılmazsa açık.</summary>
+    public bool? sigdir { get; set; }
+    /// <summary>Uzak Masaüstü'ndeki asıl adı: uygulamada yeniden adlandırılınca saklanır (--vitrin bu adı gizler).</summary>
+    public string crdAd { get; set; }
+    [JsonIgnore] public bool Sigdir => sigdir != false;
+    [JsonIgnore] public string HostId => url.TrimEnd('/').Split('/').Last().ToLowerInvariant();
 }
 
 static class Renk
@@ -60,6 +67,7 @@ static class Renk
     public static readonly Color Sari = Color.FromArgb(250, 204, 21);
     public static readonly Color Odak = Color.FromArgb(49, 46, 129);
     public static readonly Color OdakYazi = Color.FromArgb(165, 243, 252);
+    public static readonly Color Hedef = Color.FromArgb(92, 64, 14);      // sürüklerken bırakılacak kutu
 }
 
 /// <summary>Google'ın bağlantı sınırına (HTTP 429) karşı TÜM kutular için ortak bağlanma sırası.
@@ -98,9 +106,14 @@ sealed class Kutu : Panel
     public readonly Baglanti B;
     public readonly WebView2 Web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Renk.Zemin };
     public event Action<Kutu> BaslikTiklandi;
+    public event Action<Kutu, Point> Suruklendi, Birakildi;      // başlık sürükleniyor / bırakıldı (ekran noktası)
+    public event Action<Kutu> Degisti;                           // ad değişti: listeye kaydedilsin
     public bool Canli { get; private set; }
     readonly Label durumEt, baslik;
     readonly Panel ust;
+    Point basNokta;
+    bool basili, surukleniyor, odak, hedef;
+    TextBox adKutusu;
     DateTime sonCanli = DateTime.Now, sonraki = DateTime.MinValue, son429 = DateTime.MinValue, girisAni = DateTime.MaxValue;
     bool denetleniyor, buBaglantidaCanli, tek, bekliyor;
     int basarisiz;
@@ -131,10 +144,94 @@ sealed class Kutu : Panel
         };
         ust.Controls.Add(baslik);
         ust.Controls.Add(durumEt);
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Yeniden adlandır", null, (_, _) => BeginInvoke(AdDuzenle));   // menü kapandıktan sonra
         foreach (var c in new Control[] { ust, baslik, durumEt })
-            c.Click += (_, _) => BaslikTiklandi?.Invoke(this);
+        {
+            c.MouseDown += FareBas;
+            c.MouseMove += FareKaydir;
+            c.MouseUp += FareBirak;
+            c.ContextMenuStrip = menu;
+        }
         Controls.Add(Web);
         Controls.Add(ust);
+    }
+
+    /// <summary>Başlıkta sol tuş: fare kımıldamadan bırakılırsa tık (büyüt / geri), birkaç pikselden fazla
+    /// kayarsa sürükleme (bırakılan yerdeki kutuyla yer değiştirir).</summary>
+    void FareBas(object s, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left || adKutusu != null) return;
+        var c = (Control)s;
+        c.Capture = true;                                   // kutudan çıkınca da fare olayları buraya gelsin
+        basili = true;
+        surukleniyor = false;
+        basNokta = c.PointToScreen(e.Location);
+    }
+
+    void FareKaydir(object s, MouseEventArgs e)
+    {
+        if (!basili) return;
+        var p = ((Control)s).PointToScreen(e.Location);
+        if (!surukleniyor)
+        {
+            var esik = SystemInformation.DragSize;
+            if (Math.Abs(p.X - basNokta.X) <= esik.Width * 2 && Math.Abs(p.Y - basNokta.Y) <= esik.Height * 2) return;
+            surukleniyor = true;
+        }
+        Cursor.Current = Cursors.SizeAll;
+        Suruklendi?.Invoke(this, p);
+    }
+
+    void FareBirak(object s, MouseEventArgs e)
+    {
+        if (!basili || e.Button != MouseButtons.Left) return;
+        var c = (Control)s;
+        basili = false;
+        c.Capture = false;
+        if (!surukleniyor) { BaslikTiklandi?.Invoke(this); return; }
+        surukleniyor = false;
+        Cursor.Current = Cursors.Default;
+        Birakildi?.Invoke(this, c.PointToScreen(e.Location));
+    }
+
+    /// <summary>Başlıkta ad kutusu: Enter / başka yere tıklamak = kaydet, Esc = vazgeç.
+    /// Yalnız bu uygulamadaki ad değişir; Uzak Masaüstü'ndeki ad aynı kalır.</summary>
+    void AdDuzenle()
+    {
+        if (adKutusu != null) return;
+        adKutusu = new TextBox
+        {
+            Dock = DockStyle.Fill, Text = B.ad, BorderStyle = BorderStyle.None, BackColor = Renk.Zemin,
+            ForeColor = Renk.Yazi, Font = baslik.Font,
+        };
+        adKutusu.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode is not (Keys.Enter or Keys.Escape)) return;
+            e.SuppressKeyPress = true;
+            AdBitir(e.KeyCode == Keys.Enter);
+        };
+        adKutusu.LostFocus += (_, _) => AdBitir(true);
+        baslik.Visible = false;
+        ust.Controls.Add(adKutusu);
+        adKutusu.BringToFront();
+        adKutusu.Focus();
+        adKutusu.SelectAll();
+    }
+
+    void AdBitir(bool kaydet)
+    {
+        var t = adKutusu;
+        if (t == null) return;
+        adKutusu = null;
+        var yeni = t.Text.Trim();
+        baslik.Visible = true;
+        BeginInvoke(() => { ust.Controls.Remove(t); t.Dispose(); });
+        if (!kaydet || yeni.Length == 0 || yeni == B.ad) return;
+        B.crdAd ??= B.ad;
+        B.ad = yeni;
+        if (!Vitrin) baslik.Text = yeni;
+        Degisti?.Invoke(this);
     }
 
     /// <summary>Tarayıcıyı hazırlar; bağlanma Kota sırasıyla Denetle()'den başlar.</summary>
@@ -147,7 +244,7 @@ sealed class Kutu : Panel
         c.Settings.IsZoomControlEnabled = false;
         c.Settings.AreBrowserAcceleratorKeysEnabled = false; // tuşlar uzak bilgisayara gitsin
         await c.AddScriptToExecuteOnDocumentCreatedAsync(Betik.Gizle);
-        if (Vitrin) await c.AddScriptToExecuteOnDocumentCreatedAsync(Betik.Vitrin(B.ad, sembol));
+        if (Vitrin) await c.AddScriptToExecuteOnDocumentCreatedAsync(Betik.Vitrin(B.crdAd ?? B.ad, sembol));
         await BoyutBetigi();
         c.PermissionRequested += (_, e) =>                  // pano eşitleme izni sorulmasın
         {
@@ -187,7 +284,7 @@ sealed class Kutu : Panel
         var c = Web.CoreWebView2;
         if (boyutId != null) c.RemoveScriptToExecuteOnDocumentCreated(boyutId);
         var hostId = B.url.TrimEnd('/').Split('/').Last();
-        boyutId = await c.AddScriptToExecuteOnDocumentCreatedAsync(Betik.Boyut(hostId, tek && B.sigdir));
+        boyutId = await c.AddScriptToExecuteOnDocumentCreatedAsync(Betik.Boyut(hostId, tek && B.Sigdir));
     }
 
     /// <summary>Izgara (menü gizli, kendi çözünürlüğü) / tek (büyük, menü görünür, pencereye sığacak şekilde
@@ -215,7 +312,7 @@ sealed class Kutu : Panel
         if (!sigdirBekliyor || Web.CoreWebView2 == null) return;
         try
         {
-            var r = JsonSerializer.Deserialize<string>(await Web.CoreWebView2.ExecuteScriptAsync(Betik.Sigdir(tek && B.sigdir)));
+            var r = JsonSerializer.Deserialize<string>(await Web.CoreWebView2.ExecuteScriptAsync(Betik.Sigdir(tek && B.Sigdir)));
             if (r == "tamam") sigdirBekliyor = false;
         }
         catch { }
@@ -259,12 +356,20 @@ sealed class Kutu : Panel
     public void Hata(string yazi) => Durum("hata: " + yazi, Renk.Sari);
 
     /// <summary>Fare ve klavye bu kutudaki bilgisayara gidiyorsa başlık şeridi renklenir.</summary>
-    void Odak(bool var)
+    void Odak(bool var) { odak = var; Boya(); }
+
+    /// <summary>Sürüklenen kutu bunun üstüne bırakılırsa yer değiştirecek: başlık sarı.</summary>
+    public void Hedef(bool var)
     {
-        ust.BackColor = var ? Renk.Odak : Renk.Kart;
-        baslik.ForeColor = var ? Renk.OdakYazi : Renk.Yazi;
-        durumEt.BackColor = ust.BackColor;
-        baslik.BackColor = ust.BackColor;
+        if (hedef == var) return;
+        hedef = var;
+        Boya();
+    }
+
+    void Boya()
+    {
+        ust.BackColor = baslik.BackColor = durumEt.BackColor = hedef ? Renk.Hedef : odak ? Renk.Odak : Renk.Kart;
+        baslik.ForeColor = hedef ? Renk.Sari : odak ? Renk.OdakYazi : Renk.Yazi;
     }
 
     void Durum(string yazi, Color renk)
@@ -306,7 +411,7 @@ sealed class Kutu : Panel
                     sonCanli = DateTime.Now; buBaglantidaCanli = true; basarisiz = 0;
                     Kota.Basarili();
                     await SigdirUygula();
-                    Durum(tek && B.sigdir ? "canlı · pencereye sığdırıldı" : "canlı", Renk.Yesil);
+                    Durum(tek && B.Sigdir ? "canlı · pencereye sığdırıldı" : "canlı", Renk.Yesil);
                     break;
                 case "pin": sonCanli = DateTime.Now; Durum("PIN bekliyor", Renk.Sari); break;
                 case "giris":                               // bir kutuda girilince ötekiler sırayla bağlanır
@@ -352,15 +457,26 @@ sealed class Kutu : Panel
 sealed class Izgara : Form
 {
     const string BASLIK = "Uzak bilgisayarlar";
+    const string LISTE = "https://remotedesktop.google.com/access";
+    const string IPUCU = "Başlık:  tıkla = büyüt / geri   ·   sürükle = yer değiştir   ·   sağ tık = yeniden adlandır";
     static readonly string KOK = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UzakIzle");
     const string BAYRAK = "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding "
                         + "--disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion";
+    static readonly JsonSerializerOptions JSON = new()
+    {
+        WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
 
     readonly List<Kutu> kutular = new();
     readonly string[] args;
     readonly string listeYolu, veri;     // bağlantı listesi; gömülü tarayıcının profili (Google girişi, PIN kaydı)
     readonly bool kesif;                 // liste yok: ilk açılışta Uzak Masaüstü listesinden bulunacak
     readonly System.Windows.Forms.Timer zaman = new() { Interval = 2000 };
+    readonly Panel cubuk = new() { Dock = DockStyle.Top, Height = 28, BackColor = Renk.Zemin };
+    readonly Label ipucu, ekle;
+    CoreWebView2Environment env;
+    WebView2 secici;                     // Uzak Masaüstü cihaz listesi: ilk açılış keşfi ya da "+ PC ekle"
     Kutu solo;
     bool kapaniyor;
 
@@ -375,11 +491,31 @@ sealed class Izgara : Form
         var l = Arguman("--liste");
         listeYolu = l != null ? Path.GetFullPath(l) : Bul("hosts.json") ?? Path.Combine(KOK, "hosts.json");
         kesif = !File.Exists(listeYolu);
-        if (!kesif) Kur(JsonSerializer.Deserialize<List<Baglanti>>(File.ReadAllText(listeYolu)));
+
+        ipucu = new Label
+        {
+            Dock = DockStyle.Fill, Text = IPUCU, ForeColor = Renk.Soluk, Font = new Font("Segoe UI", 9f),
+            TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0),
+        };
+        ekle = new Label
+        {
+            Dock = DockStyle.Right, Width = 130, Text = "+ PC ekle", ForeColor = Renk.OdakYazi,
+            Font = new Font("Segoe UI Semibold", 9.5f), TextAlign = ContentAlignment.MiddleCenter,
+            Cursor = Cursors.Hand, Visible = false,
+        };
+        ekle.MouseEnter += (_, _) => ekle.BackColor = Renk.Kart;
+        ekle.MouseLeave += (_, _) => ekle.BackColor = Renk.Zemin;
+        ekle.Click += (_, _) => EkleTiklandi();
+        cubuk.Controls.Add(ipucu);
+        cubuk.Controls.Add(ekle);
+        Controls.Add(cubuk);
+
+        if (!kesif)
+            foreach (var b in JsonSerializer.Deserialize<List<Baglanti>>(File.ReadAllText(listeYolu))) YeniKutu(b);
         Resize += (_, _) => Yerlestir();
         zaman.Tick += async (_, _) =>
         {
-            foreach (var k in kutular) await k.Denetle();
+            foreach (var k in kutular.ToList()) await k.Denetle();     // kopya: bu arada eklenen / taşınan olabilir
             Text = $"{BASLIK} · {kutular.Count(k => k.Canli)}/{kutular.Count} canlı";
         };
     }
@@ -401,38 +537,79 @@ sealed class Izgara : Form
         return null;
     }
 
-    void Kur(List<Baglanti> liste)
+    Kutu YeniKutu(Baglanti b)
     {
-        foreach (var b in liste)
-        {
-            var k = new Kutu(b, kutular.Count + 1);
-            k.BaslikTiklandi += Sec;
-            kutular.Add(k);
-            Controls.Add(k);
-        }
+        var k = new Kutu(b, kutular.Count + 1);
+        k.BaslikTiklandi += Sec;
+        k.Suruklendi += Suruklendi;
+        k.Birakildi += Birakildi;
+        k.Degisti += _ => Kaydet();
+        kutular.Add(k);
+        Controls.Add(k);
+        return k;
     }
 
-    /// <summary>İlk açılış (liste yok): Uzak Masaüstü cihaz listesi açılır; kullanıcı Google'a girince
-    /// bilgisayarlar sayfadan okunur (iki okuma aynı çıkınca), listeye yazılır.</summary>
-    async Task<List<Baglanti>> Kesfet(CoreWebView2Environment env)
+    /// <summary>Bağlantı listesi (sıra = ızgara sırası) diske: ekleme, yer değiştirme, yeniden adlandırma sonrası.</summary>
+    void Kaydet()
     {
-        Text = $"{BASLIK} · bilgisayarlar aranıyor…";
-        var web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Renk.Zemin };
-        var bilgi = new Label
+        try
         {
-            Dock = DockStyle.Top, Height = 34, BackColor = Renk.Kart, ForeColor = Renk.Yazi, Font = new Font("Segoe UI", 10f),
-            TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10, 0, 0, 0),
-            Text = "İlk açılış: Google hesabınla giriş yap. Uzak Masaüstü listen açılınca bilgisayarların kendiliğinden eklenecek.",
-        };
+            Directory.CreateDirectory(Path.GetDirectoryName(listeYolu));
+            File.WriteAllText(listeYolu, JsonSerializer.Serialize(kutular.Select(k => k.B).ToList(), JSON));
+        }
+        catch (Exception ex) { Ipucu("Liste kaydedilemedi: " + ex.Message, Renk.Sari); }
+    }
+
+    void Ipucu(string yazi, Color renk)
+    {
+        ipucu.Text = yazi;
+        ipucu.ForeColor = renk;
+    }
+
+    /// <summary>Kutuların alanı: üst şeridin altı.</summary>
+    Rectangle Alan => new(0, cubuk.Height, ClientSize.Width, Math.Max(0, ClientSize.Height - cubuk.Height));
+
+    /// <summary>Uzak Masaüstü cihaz listesi, kutuların üstünde (aynı profil: Google girişi hazır).
+    /// Listede bir bilgisayara tıklanınca oturum açılmaz.</summary>
+    async Task<WebView2> SeciciAc()
+    {
+        var web = new WebView2 { DefaultBackgroundColor = Renk.Zemin, Bounds = Alan };
+        secici = web;
         Controls.Add(web);
-        Controls.Add(bilgi);
-        await web.EnsureCoreWebView2Async(env);
-        web.CoreWebView2.NewWindowRequested += (_, e) =>
+        web.BringToFront();
+        try { await web.EnsureCoreWebView2Async(env); }
+        catch { return null; }
+        if (secici != web) return null;                     // bu arada vazgeçildi
+        var c = web.CoreWebView2;
+        c.NewWindowRequested += (_, e) =>
         {
             e.Handled = true;
             try { Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true }); } catch { }
         };
-        web.CoreWebView2.Navigate("https://remotedesktop.google.com/access");
+        c.NavigationStarting += (_, e) => { if (e.Uri.Contains("/access/session/")) e.Cancel = true; };
+        return web;
+    }
+
+    void SeciciKapat()
+    {
+        var web = secici;
+        if (web == null) return;
+        secici = null;
+        Controls.Remove(web);
+        web.Dispose();
+        Ipucu(IPUCU, Renk.Soluk);
+        ekle.Text = "+ PC ekle";
+    }
+
+    /// <summary>İlk açılış (liste yok): Uzak Masaüstü cihaz listesi açılır; kullanıcı Google'a girince
+    /// bilgisayarlar sayfadan okunur (iki okuma aynı çıkınca).</summary>
+    async Task<List<Baglanti>> Kesfet()
+    {
+        Text = $"{BASLIK} · bilgisayarlar aranıyor…";
+        Ipucu("İlk açılış: Google hesabınla giriş yap. Uzak Masaüstü listen açılınca bilgisayarların kendiliğinden eklenecek.", Renk.Yazi);
+        var web = await SeciciAc();
+        if (web == null) return null;
+        web.CoreWebView2.Navigate(LISTE);
         List<Baglanti> bulunan = null;
         string onceki = null;
         while (!kapaniyor && bulunan == null)
@@ -445,12 +622,42 @@ sealed class Izgara : Form
             if (json == onceki) bulunan = JsonSerializer.Deserialize<List<Baglanti>>(json);
             onceki = json;
         }
-        Controls.Remove(web);
-        Controls.Remove(bilgi);
-        web.Dispose();
-        bilgi.Dispose();
+        SeciciKapat();
         Text = BASLIK;
         return bulunan;
+    }
+
+    /// <summary>"+ PC ekle": cihaz listesi açılır, tıklanan (açık) bilgisayar yeni kutu olur ve sırayla bağlanır.
+    /// Liste açıkken düğme "Vazgeç" olur.</summary>
+    async void EkleTiklandi()
+    {
+        if (secici != null) { SeciciKapat(); return; }
+        if (env == null) return;
+        if (solo != null) Sec(solo);
+        ekle.Text = "Vazgeç";
+        Ipucu("Eklemek istediğin bilgisayara tıkla  (yalnız açık bilgisayarlar; soluk olanlar zaten ekli)", Renk.Yazi);
+        var web = await SeciciAc();
+        if (web == null) return;
+        var c = web.CoreWebView2;
+        await c.AddScriptToExecuteOnDocumentCreatedAsync(Betik.Secici(kutular.Select(k => k.B.HostId)));
+        if (secici != web) return;
+        c.WebMessageReceived += (_, e) =>
+        {
+            Baglanti b;
+            try { b = JsonSerializer.Deserialize<Baglanti>(e.TryGetWebMessageAsString()); }
+            catch { return; }
+            if (b == null || !b.url.Contains("/access/session/") || kutular.Any(k => k.B.HostId == b.HostId)) return;
+            BeginInvoke(async () =>                         // tarayıcı kendi olayının içinde kapatılmasın
+            {
+                SeciciKapat();
+                var k = YeniKutu(b);
+                Yerlestir();
+                Kaydet();
+                try { await k.Basla(env); }
+                catch (Exception ex) { k.Hata(ex.Message); }
+            });
+        };
+        c.Navigate(LISTE);
     }
 
     protected override async void OnShown(EventArgs e)
@@ -458,20 +665,19 @@ sealed class Izgara : Form
         base.OnShown(e);
         Yerlestir();
         var bayrak = BAYRAK;
-        var i = Array.IndexOf(args, "--port");
-        if (i >= 0 && i + 1 < args.Length) bayrak += " --remote-debugging-port=" + args[i + 1];
-        var env = await CoreWebView2Environment.CreateAsync(null, veri, new CoreWebView2EnvironmentOptions(bayrak));
+        var port = Arguman("--port");
+        if (port != null) bayrak += " --remote-debugging-port=" + port;
+        env = await CoreWebView2Environment.CreateAsync(null, veri, new CoreWebView2EnvironmentOptions(bayrak));
         if (kesif)
         {
-            var bulunan = await Kesfet(env);
-            if (bulunan == null || bulunan.Count == 0) return;
-            Directory.CreateDirectory(Path.GetDirectoryName(listeYolu));
-            File.WriteAllText(listeYolu, JsonSerializer.Serialize(bulunan, new JsonSerializerOptions
-                { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
-            Kur(bulunan);
+            var bulunan = await Kesfet();
+            if (bulunan == null) return;                    // pencere kapanıyor
+            foreach (var b in bulunan) YeniKutu(b);
+            Kaydet();
             Yerlestir();
         }
-        foreach (var k in kutular)                          // hazırla; bağlanma Kota sırasıyla (2,5 sn arayla)
+        ekle.Visible = true;
+        foreach (var k in kutular.ToList())                 // hazırla; bağlanma Kota sırasıyla (2,5 sn arayla)
         {
             try { await k.Basla(env); }
             catch (Exception ex) { k.Hata(ex.Message); }
@@ -498,15 +704,42 @@ sealed class Izgara : Form
         Yerlestir();
     }
 
+    /// <summary>Ekran noktasının altındaki kutu (yalnız ızgarada).</summary>
+    Kutu Altindaki(Point ekran)
+    {
+        if (solo != null) return null;
+        var p = PointToClient(ekran);
+        return kutular.FirstOrDefault(x => x.Visible && x.Bounds.Contains(p));
+    }
+
+    void Suruklendi(Kutu k, Point ekran)
+    {
+        var h = Altindaki(ekran);
+        foreach (var x in kutular) x.Hedef(x == h && x != k);
+    }
+
+    /// <summary>Başlık başka bir kutunun üstüne bırakıldı: ikisi yer değiştirir (bağlantılar kopmaz).</summary>
+    void Birakildi(Kutu k, Point ekran)
+    {
+        var h = Altindaki(ekran);
+        foreach (var x in kutular) x.Hedef(false);
+        if (h == null || h == k) return;
+        int i = kutular.IndexOf(k), j = kutular.IndexOf(h);
+        (kutular[i], kutular[j]) = (kutular[j], kutular[i]);
+        Yerlestir();
+        Kaydet();
+    }
+
     void Yerlestir()
     {
-        var r = ClientRectangle;
+        var r = Alan;
+        if (secici != null) secici.Bounds = r;
         if (r.Width < 50 || r.Height < 50 || kutular.Count == 0) return;
         SuspendLayout();
         if (solo != null)
         {
             foreach (var k in kutular) k.Visible = k == solo;
-            solo.Bounds = new Rectangle(3, 3, r.Width - 6, r.Height - 6);
+            solo.Bounds = new Rectangle(r.X + 3, r.Y + 3, r.Width - 6, r.Height - 6);
         }
         else
         {
@@ -519,7 +752,7 @@ sealed class Izgara : Form
             {
                 var k = kutular[j];
                 k.Visible = true;
-                k.Bounds = new Rectangle((j % sutun) * bw + 3, (j / sutun) * bh + 3, bw - 6, bh - 6);
+                k.Bounds = new Rectangle(r.X + (j % sutun) * bw + 3, r.Y + (j / sutun) * bh + 3, bw - 6, bh - 6);
             }
         }
         ResumeLayout();

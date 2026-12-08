@@ -36,6 +36,35 @@ static class Betik
         }).filter(Boolean))
         """;
 
+    /// <summary>"+ PC ekle": cihaz listesinde açık bir bilgisayara tıklanınca oturum AÇILMAZ, {ad, url} uygulamaya gider.
+    /// Listede zaten olanlar soluk ("Zaten ekli"), tıklanınca bir şey olmaz. Satırdaki ayrı düğmeler (yeniden adlandır,
+    /// sil vb.) CRD'de kendi işini yapar.</summary>
+    public static string Secici(IEnumerable<string> mevcut) => """
+        (() => {
+          const mevcut = new Set(__MEVCUT__);
+          const idAl = a => (((a.getAttribute('href') || '').match(/session\/([0-9a-f-]{36})/i) || [])[1] || '').toLowerCase();
+          addEventListener('click', e => {
+            const li = e.target.closest && e.target.closest('[role="listitem"]');
+            const a = li && li.querySelector('a[href*="/access/session/"]');
+            if (!a) return;
+            const dugme = e.target.closest('button, [role="button"]');
+            if (dugme && !dugme.contains(a)) return;
+            const id = idAl(a);
+            if (!id) return;
+            e.preventDefault(); e.stopImmediatePropagation();
+            if (mevcut.has(id)) return;
+            const ad = (li.innerText || '').trim().split('\n')[0].trim() || id;
+            chrome.webview.postMessage(JSON.stringify({ ad, url: 'https://remotedesktop.google.com/access/session/' + id }));
+          }, true);
+          const isaretle = () => document.querySelectorAll('[role="listitem"] a[href*="/access/session/"]').forEach(a => {
+            const li = a.closest('[role="listitem"]');
+            if (!li || li.dataset.uzakEkli || !mevcut.has(idAl(a))) return;
+            li.dataset.uzakEkli = '1'; li.style.opacity = '0.35'; li.title = 'Zaten ekli';
+          });
+          new MutationObserver(isaretle).observe(document, { childList: true, subtree: true });
+        })();
+        """.Replace("__MEVCUT__", System.Text.Json.JsonSerializer.Serialize(mevcut));
+
     /// <summary>Vitrin (--vitrin): uzak ekran neredeyse siyah ve bulanık (tanıtım görüntüsünde ad, sohbet okunmasın);
     /// sayfadaki gerçek bilgisayar adı (CRD'nin "Bağlanıyor…" kartı yazıyor) sembolik adla ("PC 3") değiştirilir.
     /// Tek (büyük) modda yazılar ~3 kat büyük olduğu için daha çok bulanıklık.
